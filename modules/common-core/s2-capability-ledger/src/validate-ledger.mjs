@@ -101,7 +101,7 @@ if (existsSync(manifestPath)) {
     console.log('  error: EVIDENCE_MANIFEST_MISMATCH');
     process.exit(1);
   }
-  manifestStatus = `verified anchorStatus=${manifest.anchorStatus} externalInspection=${manifest.externalInspection?.score ?? 'unknown'}`;
+  manifestStatus = `verified anchorStatus=${manifest.anchorStatus} externalInspection=${manifest.externalInspection?.score ?? 'unknown'}/10`;
 }
 
 // D5: freshness is judged at run time, not at the ledger's fixed
@@ -190,7 +190,9 @@ try { shadow = runShadowRouting(ledger); } catch {
 console.log(`ledger: ${ledger.ledgerId} ${ledger.ledgerVersion} asOf=${ledger.asOf} status=${ledger.status}`);
 console.log(`records: ${summary.total} byOwner=${JSON.stringify(summary.byOwner)}`);
 console.log(`byStage: ${JSON.stringify(summary.byStage)}`);
-console.log(`INDEPENDENTLY-PASSED: ${summary.independentlyPassed} / allAxesMin>=9.0: ${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
+// D-05 (Perplexity v29): label both counts; the old slash display
+// ("0 / allAxesMin>=9.0: 0") read as a fraction.
+console.log(`INDEPENDENTLY-PASSED count=${summary.independentlyPassed}; allAxesMin>=9.0 count=${summary.allAxesMinAtLeast9} (external pass = 0, not a pass)`);
 console.log(`evidence readiness: fresh=${readiness.fresh}/${readiness.total} stale=${readiness.stale} unknown=${readiness.unknown} ` +
   `stalePassed=${readiness.stalePassedRecordIds.length} unknownPassed=${readiness.unknownPassedRecordIds.length} ` +
   `readyForPassCounting=${readiness.readyForPassCounting} reasons=${readiness.reasons.join(',') || 'none'} (not a pass)`);

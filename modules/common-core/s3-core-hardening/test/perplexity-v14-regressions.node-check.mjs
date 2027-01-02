@@ -126,13 +126,13 @@ test('D-4: ledger STALE names its reason; redacted expiry is not plain fresh', (
 
 test('D-6: mutation check covers thirty-five mutants and all are killed', () => {
   const src = readFileSync(join(repo, 'scripts', 'mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 35, 'thirty-five mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 37, 'thirty-seven mutants declared');
   // Inside a mutant copy this file is the kill target; spawning the
   // mutation check again would recurse. Declaration count only there.
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = run('mutation-check.mjs');
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 35, r.stdout);
+  assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length, 37, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });
 
@@ -155,14 +155,14 @@ test('D-5/D-7: WIRING §21 keeps wiring unwired and published parts separate', (
   }
 });
 
-test('D-1..D-7: counts agree at 359 / 32 files with v14 provenance', () => {
+test('D-1..D-7: counts agree at 367 / 33 files with v14 provenance', () => {
   const readme = readFileSync(join(core, 'README.md'), 'utf8');
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const runner = readFileSync(join(repo, 'scripts', 'run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\['([^']+\.node-check\.mjs)', (\d+)\]/g)];
-  assert.equal(mins.length, 32);
-  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 359);
-  for (const doc of [readme, wiring]) assert.ok(doc.includes('359件'), 'doc states 319');
+  assert.equal(mins.length, 33);
+  assert.equal(mins.reduce((s, x) => s + Number(x[2]), 0), 367);
+  for (const doc of [readme, wiring]) assert.ok(doc.includes('367件'), 'doc states 319');
   assert.ok(runner.includes('Perplexity v14 D-1..D-7 +7'), 'runner provenance');
   assert.ok(wiring.includes('isCanonicalIpv4'), '§21 names the single source');
 });

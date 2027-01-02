@@ -9,6 +9,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensurePinnedEnv } from './pin-env.mjs';
+import { detectForm } from './form-detect.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
@@ -38,7 +39,7 @@ const core = join(repoRoot, 'modules', 'common-core');
 // forms while the digest still agreed (sharedFiles=51). Only the
 // repo-root package.json is form-specific, and it is outside the
 // walked trees (modules/common-core + scripts), so no package.json
-// exclusion belongs here; shared files are 56 (51 + 3 module package.json + v27/v28 test files).
+// exclusion belongs here; shared files are 59 (56 + v29 test file + form-detect + check-base-diff, D-03/D-06/D-07 v29).
 const EXCLUDE = [/s2-capability-ledger\/data\//, /s2-capability-ledger\/README\.md$/,
   /test-output\.log$/];
 const files = [];
@@ -66,20 +67,48 @@ for (const rel of shared) { h.update(rel); h.update('\0');
   h.update(readFileSync(join(repoRoot, rel))); h.update('\0'); }
 const digest = h.digest('hex');
 const ledgerPath = join(core, 's2-capability-ledger', 'data', 'capability-ledger.json');
-let form = 'unknown';
-if (existsSync(ledgerPath)) {
-  const text = readFileSync(ledgerPath, 'utf8');
-  form = text.includes('expiresAtRedacted') ? 'masked' : 'real';
-}
-console.log(`[form-parity] form=${form} sharedFiles=${shared.length} sha256=${digest}`);
-const argv = process.argv.slice(2);
-if (argv.length !== 0 && !(argv.length === 2 && argv[0] === '--compare'
-    && /^[0-9a-f]{64}$/.test(argv[1]))) {
-  console.error('[form-parity] FAIL: bad argument (only --compare <sha256hex>)');
+// D-06 (Perplexity v29): structural form judgement via the shared
+// form-detect module. The substring scan read a real ledger that
+// merely mentioned expiresAtRedacted in notes as masked, a mixed
+// expiresAt+redacted ledger as masked exit 0, and a missing
+// ledger as form=unknown exit 0. All three now fail closed.
+// D-03 (Perplexity v29): the output also binds sourceRefsDigest
+// (canonical sha256 over recordId/file/locator tuples) so a
+// sourceRef change is detectable even though ledger data stays
+// excluded from the shared-file digest; --compare-source-refs
+// gates on it, --expect-form gates on the judged form (CI use:
+// ORIGIN masked, SOLA real).
+const judged = existsSync(ledgerPath)
+  ? detectForm(readFileSync(ledgerPath, 'utf8'))
+  : { ok: false, form: 'unknown', reason: 'ledger-missing' };
+if (!judged.ok) {
+  console.error(`[form-parity] FAIL: form judgement failed (${judged.reason ?? judged.form})`);
   process.exit(1);
 }
-const i = argv.indexOf('--compare');
-if (i !== -1 && argv[i + 1] !== digest) {
+console.log(`[form-parity] form=${judged.form} sharedFiles=${shared.length} sha256=${digest} sourceRefsDigest=${judged.sourceRefsDigest} sourceRefCount=${judged.sourceRefCount}`);
+const argv = process.argv.slice(2);
+const opt = new Map();
+for (let i = 0; i < argv.length; i += 2) {
+  const k = argv[i]; const v = argv[i + 1];
+  const valid = (k === '--compare' || k === '--compare-source-refs')
+    ? /^[0-9a-f]{64}$/.test(v ?? '')
+    : k === '--expect-form' ? ['masked', 'real'].includes(v) : false;
+  if (!valid || opt.has(k)) {
+    console.error('[form-parity] FAIL: bad argument (only --compare/--compare-source-refs <sha256hex>, --expect-form masked|real)');
+    process.exit(1);
+  }
+  opt.set(k, v);
+}
+if (opt.has('--compare') && opt.get('--compare') !== digest) {
   console.error('[form-parity] FAIL: digest mismatch (forms diverge)');
+  process.exit(1);
+}
+if (opt.has('--compare-source-refs')
+    && opt.get('--compare-source-refs') !== judged.sourceRefsDigest) {
+  console.error('[form-parity] FAIL: sourceRefsDigest mismatch');
+  process.exit(1);
+}
+if (opt.has('--expect-form') && opt.get('--expect-form') !== judged.form) {
+  console.error(`[form-parity] FAIL: expected form ${opt.get('--expect-form')}, judged ${judged.form}`);
   process.exit(1);
 }

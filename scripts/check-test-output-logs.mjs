@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensurePinnedEnv } from './pin-env.mjs';
+import { detectForm } from './form-detect.mjs';
 // D-1 (Perplexity v23): every evidence-producing entry point pins
 // the same Node majors as the runner (D-3 v21). A guard only on the
 // runner left mutation/deadline/parity/log-check free to emit
@@ -71,8 +72,14 @@ const ledgerText = existsSync(join(core,
   's2-capability-ledger/data/capability-ledger.json'))
   ? readFileSync(join(core,
     's2-capability-ledger/data/capability-ledger.json'), 'utf8') : '';
-const expectedForm = ledgerText.includes('expiresAtRedacted')
-  ? 'masked' : 'real';
+// D-06 (Perplexity v29): same structural judgement as parity;
+// the substring scan let a mixed/real ledger claim masked logs.
+const judgedForm = detectForm(ledgerText);
+if (!judgedForm.ok) {
+  console.error(`[log-check] FAIL: form judgement failed (${judgedForm.reason ?? judgedForm.form})`);
+  process.exit(1);
+}
+const expectedForm = judgedForm.form;
 // D1 (Perplexity v28): exact-title proof. v27 shape checks still
 // called a staged log "current" when a pass name was replaced by
 // a substring of the sources ('contract'), the header form was

@@ -76,20 +76,20 @@ test('D1: log check requires declaration order, not any order', () => {
   assert.match(r.stderr, /exactTitlesOk=false/);
 });
 
-test('D2: CI total gate is exact 359/359, never 0/0 or shrunk', () => {
+test('D2: CI total gate is exact 367/367, never 0/0 or shrunk', () => {
   const wiring = readFileSync(join(core, 'WIRING_REQUIREMENTS.md'), 'utf8');
   const s38 = wiring.slice(wiring.indexOf('## 38.'));
-  assert.ok(s38.includes("grep -E '^\\[common-core\\] total 359/359$'"),
+  assert.ok(s38.includes("grep -E '^\\[common-core\\] total 367/367$'"),
     'section 38 pins the exact-total grep');
   assert.ok(!s38.includes("grep -E '^\\[common-core\\] total ([0-9]+)"),
     'zero/shrunk-accepting backreference grep removed');
   for (const line of ['[common-core] total 0/0',
-    '[common-core] total 1/1', '[common-core] total 358/358']) {
-    assert.ok(!/^\[common-core\] total 359\/359$/.test(line),
+    '[common-core] total 1/1', '[common-core] total 366/366']) {
+    assert.ok(!/^\[common-core\] total 367\/367$/.test(line),
       `${line} must not pass the gate`);
   }
-  assert.ok(/^\[common-core\] total 359\/359$/
-    .test('[common-core] total 359/359'));
+  assert.ok(/^\[common-core\] total 367\/367$/
+    .test('[common-core] total 367/367'));
 });
 
 test('D3: CI proposal evidence acceptance is explicit and blocking', () => {
@@ -110,10 +110,10 @@ test('D4: document references resolve (sections, files, counts)', () => {
   const sep = readFileSync(join(core, 'DATA_SEPARATION.md'), 'utf8');
   const s3readme = readFileSync(join(core, 's3-core-hardening/README.md'),
     'utf8');
-  assert.ok(readme.includes('359件') && readme.includes('期待ファイル32件'));
-  assert.ok(readme.includes('§34〜§38'), 'README section range current');
-  assert.ok(sep.includes('56共有ファイル'), 'parity scope current');
-  assert.ok(s3readme.includes('30ファイル'), 's3 file count current');
+  assert.ok(readme.includes('367件') && readme.includes('期待ファイル33件'));
+  assert.ok(readme.includes('§34〜§39'), 'README section range current');
+  assert.ok(sep.includes('59共有ファイル'), 'parity scope current');
+  assert.ok(s3readme.includes('31ファイル'), 's3 file count current');
   const headings = new Set([...wiring.matchAll(/^## (\d+)\./gm)]
     .map((m) => m[1]));
   for (const doc of [readme, sep]) {
@@ -140,23 +140,23 @@ test('D3: CI failure and proposal limits stay open, not a pass', () => {
   assert.ok(!s38.includes('CI証拠を取得済み'), 'no false CI claim');
 });
 
-test('D1..D4 (v28): mutation covers thirty-five mutants; counts 359/32', () => {
+test('D1..D4 (v28): mutation covers thirty-seven mutants; counts 367/33', () => {
   const src = readFileSync(join(repo, 'scripts/mutation-check.mjs'), 'utf8');
-  assert.equal([...src.matchAll(/\{ name: '/g)].length, 35,
-    'thirty-five mutants declared');
+  assert.equal([...src.matchAll(/\{ name: '/g)].length, 37,
+    'thirty-seven mutants declared');
   assert.ok(src.includes('log-check exact-title guard removed (D1 v28)'),
     'exact-title mutant declared');
   const runner = readFileSync(
     join(repo, 'scripts/run-common-core-tests.mjs'), 'utf8');
   const mins = [...runner.matchAll(/\[('([^']+\.node-check\.mjs)'), (\d+)\]/g)];
-  assert.equal(mins.length, 32);
-  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 359);
+  assert.equal(mins.length, 33);
+  assert.equal(mins.reduce((s, x) => s + Number(x[3]), 0), 367);
   assert.ok(runner.includes('Perplexity v28 D1..D4 +8'),
     'runner provenance');
   if (process.env.COMMON_CORE_MUTATION_NESTED === '1') return;
   const r = spawn([join(repo, 'scripts/mutation-check.mjs')]);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
   assert.equal([...r.stdout.matchAll(/\[mutation\] killed:/g)].length,
-    35, r.stdout);
+    37, r.stdout);
   assert.ok(!r.stdout.includes('SURVIVED'), r.stdout);
 });

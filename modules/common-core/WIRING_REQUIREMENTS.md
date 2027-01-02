@@ -1476,3 +1476,68 @@ D2 counts比較0件表示、D3 CI案証拠、D4文書参照。件数は359件・
   359形のNode 20／22実測、実データ形359実走、CI一次証拠と
   failure原因特定、実形一次証拠、台帳期限前再更新
   （2027-01-05 09:00 JST）、配線は未了。費用$0。合格ではない。
+
+## 39. v29外部検査追加要件（2027-01-02、隔離修正と対）
+
+状態: **未配線のまま。合格ではない。** Perplexity v29（不合格、
+B3 9.0のみで他軸は9.0未達、359形）の指摘は見出しのみ取得
+（本文未取得、本文取得後に再照合すること）: D-01 CI、D-02
+Node 20/22、D-03 sourceRefsDigest、D-04期限、D-05数値表示、
+D-06 form判定、D-07 base差分。件数は367件・33ファイル
+（359維持＋v29回帰8）。変異は35→37件。共有は59共有ファイル。
+
+- D-01 CI（案修正・未解消）: ORIGIN現headはfailure 3
+  （build-and-test 22.x／24.x・Verify Quality）で
+  ジョブログ未取得・原因未確定のまま、CI一次証拠は未取得である。
+  ワークフロー案へ次を追加した: パリティは
+  `node scripts/check-form-parity.mjs --expect-form masked`
+  （SOLA案は `real`）、期限は
+  `node scripts/check-ledger-deadline.mjs --fail-on-warning`、
+  base差分は `node scripts/check-base-diff.mjs` の受入
+  （manifest同梱後）、全証拠段のログをartifactへ保存、
+  `persist-credentials: false`、証拠runをcancelしない。
+  受入ゲートは正確な総数行のみ:
+  `grep -E '^\[common-core\] total 367/367$'`。
+  未固定アクション（`@v4`タグ）が残る案はpush禁止とし、
+  全アクションをフルSHAへ固定してから承認後のpushで入れる。
+  受入は各Node版のジョブログに環境行と総数行、故意失敗で
+  赤くなること、head／base切り分けまで。ローカル実走を
+  CI証拠と言わない。
+- D-02 Node 20/22（隔離実測・CIではない）: 367形を隔離
+  ローカルでNode 20 / Node 22 / Node 24実測する（公式配布物、sha256照合）。
+  これはローカル実測でありCI一次証拠ではない。CIマトリクス
+  （20／22／24）のジョブログが受入条件のまま残る。
+- D-03 sourceRefsDigest（実装済み・隔離）: 出典参照の改竄が
+  パリティdigest不変で素通りした。`check-form-parity` は
+  `sourceRefsDigest`（recordId／file／locator正規化sha256）と
+  件数を出し、`--compare-source-refs` でゲートできる。
+  実データ形のdigestはprivate側生成・要約同梱が統合時の受入。
+- D-04期限（実装済み・隔離）: 期限ちょうどの時刻がfresh
+  （exit 0）で、7日警告でもexit 0のままCIが緑になり得た。
+  期限時刻ちょうどからSTALE（exit 2）とし、
+  `--fail-on-warning` で警告期間をexit 3で落とせる（CI案は
+  こちらを使う）。台帳期限2027-01-05 09:00 JST前の再更新は
+  未実施で、日付を書き換えて鮮度を延ばさない。
+- D-05数値表示（実装済み・隔離）: `daysLeft` の四捨五入が
+  残り時間を水増し表示した（2.996→3.00）。切り捨て表示へ。
+  台帳CLIの `INDEPENDENTLY-PASSED: 0 / allAxesMin>=9.0: 0` は
+  分数に見えるため両件数をラベル付き表示へ、外部点は `/10`
+  単位を明示する。外部点・本番件数・目安を混ぜない。
+- D-06 form判定（実装済み・隔離）: 部分文字列走査のため、
+  notesに `expiresAtRedacted` と書いた実形台帳がmasked判定、
+  `expiresAt` と標識の混在台帳がmasked exit 0、台帳欠落が
+  form=unknown exit 0になった。共有 `scripts/form-detect.mjs`
+  の構造判定（接尾辞＋標識＋期限の組合せ）へ一本化し、
+  パリティとログ検査の両方が混在・欠落・不整合で
+  fail closedする。変異に混在ガード除去を追加した。
+- D-07 base差分（検査実装・証拠未取得）: 「base比36ファイル」
+  の一覧が同梱されず、新規モジュールのみ・既存挙動不変を
+  パッケージから検証できなかった。`check-base-diff.mjs` は
+  base／headのJSON manifest（path→sha256）を受け、許可範囲
+  （`modules/common-core/` と共通スクリプト）外の追加・変更・
+  削除をexit 1で拒否する。実base／head SHAからのmanifest生成と
+  次パッケージ同梱、head／base切り分けは統合時の受入で未了。
+- 残課題: マージ・公開・Draft解除しない。外部再検査未実施。
+  CI一次証拠とfailure原因特定、実形sourceRefsDigest・
+  base manifest同梱、台帳期限前再更新
+  （2027-01-05 09:00 JST）、配線は未了。費用$0。合格ではない。
