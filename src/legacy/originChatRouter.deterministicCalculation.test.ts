@@ -177,6 +177,19 @@ describe("periodic-fee calculation branch — 2027-01-02 false abstention", () =
     expect(reward.body.routing.answerMode).toBe("deterministic-calculation");
   });
 
+  it("answers the production 使ったら shape with no provider call (independent of the free-tier limit)", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask("還元率1%で10万円使ったら何ポイントですか");
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(response.body.routing.answerMode).toBe("deterministic-calculation");
+    // The branch returns ahead of every provider/research call, so a
+    // free-tier 429/503 cannot turn this calculation into no-answer.
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+
   it("a fee asked FOR still grounds (research runs, no deterministic answer)", async () => {
     researchMock.mockClear();
     const response = await ask("プレミアム旅行カードの年会費はいくらですか。");

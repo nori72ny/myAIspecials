@@ -222,6 +222,28 @@ describe("periodic-fee / reward constructions (2027-01-02 false abstention)", ()
       .toBe("還元率0.5%で20000円利用した場合のポイントは、100ポイントです。");
   });
 
+  it("case 3b: conditional spend forms （たら/ば) parse — the 2027-01-02 production 429 shape", () => {
+    // The exact production question that missed the branch and died
+    // on the free provider's rate limit.
+    expect(answerFor("還元率1%で10万円使ったら何ポイントですか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("還元率1%で10万円利用したら何ポイントですか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("還元率1%で10万円使えば何ポイントもらえますか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("10万円使ったら還元率1%で何ポイントですか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("10万円利用すれば還元率1%で何ポイントもらえますか"))
+      .toBe("還元率1%で10万円利用した場合のポイントは、1,000ポイントです。");
+    expect(answerFor("還元率0.5%で2万円買い物したら何ポイントですか"))
+      .toBe("還元率0.5%で2万円利用した場合のポイントは、100ポイントです。");
+    // Conditional form does not widen the ask: a recommendation
+    // question in the same shape still never parses.
+    expect(parseOriginDeterministicCalculationQuestion(
+      "還元率1%で10万円使ったらおすすめですか",
+    )).toBeNull();
+  });
+
   it("case 4: a fee/rate asked FOR (no supplied amount) never parses", () => {
     for (const message of [
       "プレミアム旅行カードの年会費はいくらですか。",
@@ -240,6 +262,7 @@ describe("periodic-fee / reward constructions (2027-01-02 false abstention)", ()
       "月額500円のプランは年間いくらですか。",
       "年会費12,000円は月換算でいくらですか",
       "還元率1%で10万円使うと何ポイントですか",
+      "還元率1%で10万円使ったら何ポイントですか",
     ]) {
       const classification = classifyOriginSearchQuestion(message);
       expect(classification.type, message).toBe("no_search");

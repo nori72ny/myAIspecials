@@ -724,12 +724,23 @@ function parsePeriodicFeeConstructions(core: string): OriginDeterministicCalcula
   // Reward points: 「還元率1%で10万円使うと何ポイントですか」,
   // 「10万円利用すると還元率1%で何ポイントもらえますか」.
   // 1ポイント＝1円換算とは限らないので、結果はポイントで述べる。
+  // 2027-01-02 production re-measurement: the asked shape was
+  // 「還元率1%で10万円使ったら何ポイントですか」 — the conditional
+  // たら form was not enumerated, so the question missed this
+  // branch entirely, fell to the free provider route, and died on
+  // its rate limit (429, no answer) although the branch itself sits
+  // ahead of every provider call. The spend clause therefore
+  // enumerates the conditional forms （たら/ば) alongside the
+  // dictionary/past forms, in both word orders. Alternation order
+  // matters: 使ったら must precede 使った or the shorter form wins
+  // and the trailing ら breaks the whole-question match.
   const rewardTail = String.raw`(?:何ポイント|ポイントは|何円分|いくら)?(?:もらえますか|もらえる|付きますか|つきますか|ですか|です|でしょう|かな)?`;
+  const spendClause = String.raw`(?:を|の)?(?:使ったら|利用したら|買い物したら|決済したら|支払ったら|購入したら|使えば|利用すれば|買い物すれば|決済すれば|支払えば|購入すれば|(?:使う|利用する|買い物する|決済する|支払う|購入する)(?:と|場合|とき|時)?|(?:使った|利用した|買い物した|決済した|支払った|購入した)(?:場合|とき|時)?)`;
   const rewardRateFirst = core.match(new RegExp(
-    `^(?:ポイント)?還元率${RATE_TOKEN}で${AMOUNT_TOKEN}\\s*円(?:を)?(?:使う|利用する|使った|利用した|買い物する|決済する)?(?:と|場合|とき|時)?[、]?${rewardTail}$`,
+    `^(?:ポイント)?還元率${RATE_TOKEN}で${AMOUNT_TOKEN}\\s*円(?:${spendClause})?[、]?${rewardTail}$`,
   ));
   const rewardAmountFirst = core.match(new RegExp(
-    `^${AMOUNT_TOKEN}\\s*円(?:を)?(?:使う|利用する|使った|利用した|買い物する|決済する)と(?:ポイント)?還元率${RATE_TOKEN}で${rewardTail}$`,
+    `^${AMOUNT_TOKEN}\\s*円${spendClause}[、]?(?:ポイント)?還元率${RATE_TOKEN}で${rewardTail}$`,
   ));
   const reward = rewardRateFirst ?? rewardAmountFirst;
   if (reward) {

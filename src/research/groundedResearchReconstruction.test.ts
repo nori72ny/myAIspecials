@@ -175,8 +175,12 @@ describe("tryGroundedResearchReconstruction", () => {
       language: "ja",
       nowMs: NOW,
     });
-    expect(attempt.established).toBe(false);
-    expect(attempt.text).toBeUndefined();
+    // Commercial price ask with no usable statement: explicit
+    // abstention (2027-01-02 Q4), and the title's figure never rides.
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("commercial-abstention");
+    expect(attempt.text).toContain("確認できませんでした");
+    expect(attempt.text).not.toContain("99,800");
   });
 
   it("skips (never truncates) an over-long sentence instead of quoting part of it", () => {
@@ -201,8 +205,12 @@ describe("tryGroundedResearchReconstruction", () => {
       language: "ja",
       nowMs: NOW,
     });
-    expect(attempt.established).toBe(false);
-    expect(attempt.text).toBeUndefined();
+    // The over-long sentence is skipped whole; the price ask then
+    // lands on the explicit commercial abstention, never a
+    // truncated quote.
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("commercial-abstention");
+    expect(attempt.text).not.toContain("89,800");
   });
 
   it("does not establish when there are no sources", () => {
@@ -575,5 +583,148 @@ describe("fact-ledger L4: the ledger-partial stage", () => {
     });
     expect(attempt.established).toBe(true);
     expect(attempt.via).toBe("packet-sentences");
+  });
+});
+
+describe("commercial-attribute abstention (2027-01-02 external Q4)", () => {
+  const wikiCard = () => source({
+    title: "クレジットカード",
+    url: "https://ja.wikipedia.org/wiki/クレジットカード",
+    domain: "ja.wikipedia.org",
+    excerpt: "分割払い機能を持つものをクレジットカード、1回払いのものを欧米ではチャージカードと呼ぶこともある。クレジットカードはその前身も含めて、アメリカ合衆国では約150年の歴史がある。",
+  });
+
+  it("abstains explicitly instead of quoting unrelated sentences for a fee ask", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [wikiCard()],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("commercial-abstention");
+    expect(attempt.text).toContain("年会費を確認できませんでした");
+    expect(attempt.text).toContain("お答えしません");
+    // No unrelated quote, no source list padding.
+    expect(attempt.text).not.toContain("150年");
+    expect(attempt.text).not.toContain("チャージカード");
+    expect(attempt.text).not.toContain("## 出典");
+    expect(attempt.sentenceCount).toBe(0);
+  });
+
+  it("a sentence stating a different figure （入会金） does not answer a 年会費 ask", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [source({
+        title: "○○カード案内",
+        url: "https://example.com/card",
+        domain: "example.com",
+        excerpt: "○○カードの入会金は5,000円です。クレジットカードの歴史は約150年です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).toBe("commercial-abstention");
+    expect(attempt.text).not.toContain("5,000円");
+  });
+
+  it("quotes only the attribute-stating sentence when the fee is stated", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [source({
+        title: "○○カード案内",
+        url: "https://example.com/card",
+        domain: "example.com",
+        excerpt: "○○カードの年会費は12,000円です。クレジットカードの歴史は約150年です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.established).toBe(true);
+    expect(attempt.via).toBe("packet-sentences");
+    expect(attempt.text).toContain("年会費は12,000円です");
+    expect(attempt.text).not.toContain("150年");
+  });
+
+  it("年会費無料 is a stated value and rides", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [source({
+        title: "○○カード案内",
+        url: "https://example.com/card",
+        domain: "example.com",
+        excerpt: "○○カードの年会費は無料です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).toBe("packet-sentences");
+    expect(attempt.text).toContain("年会費は無料です");
+  });
+
+  it("年会費は未定です is a stated status and rides, never an abstention", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: "○○カードの年会費はいくらですか",
+      sources: [source({
+        title: "○○カード案内",
+        url: "https://example.com/card",
+        domain: "example.com",
+        excerpt: "○○カードの年会費は未定です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).toBe("packet-sentences");
+    expect(attempt.text).toContain("年会費は未定です");
+    expect(attempt.text).not.toContain("確認できませんでした");
+  });
+
+  it("a compound 発売日と価格 ask is never swallowed by the commercial abstention", () => {
+    // CI regression (PR #2038): the kept source states both facets
+    // （来春発売予定 / 価格は未定）, yet the commercial abstention
+    // replaced the whole answer with 「料金・価格を確認できません
+    // でした…お答えしません」.
+    const attempt = tryGroundedResearchReconstruction({
+      question: "「iPhone 25」の発売日と価格を教えてください。",
+      sources: [source({
+        title: "iPhone 25の発売日",
+        url: "https://news.example/a",
+        domain: "news.example",
+        excerpt: "iPhone 25は来春発売予定と報じられています。価格は未定です。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).not.toBe("commercial-abstention");
+    expect(attempt.text ?? "").not.toContain("お答えしません");
+  });
+
+  it("a compound ask keeps the stated non-commercial facet sentence", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: VEGA_QUESTION,
+      sources: [source({
+        title: "新型スマートフォン Vega X1 発表",
+        url: "https://example.com/vega-x1",
+        domain: "example.com",
+        excerpt: "Vega X1は2026年12月4日に発売されます。",
+      })],
+      language: "ja",
+      nowMs: NOW,
+    });
+    // Never the whole-answer commercial abstention: the stated
+    // release facet rides (packet quote or the partial landing).
+    expect(attempt.via).not.toBe("commercial-abstention");
+    expect(attempt.text ?? "").not.toContain("お答えしません");
+  });
+
+  it("non-commercial questions keep the packet landing unchanged", () => {
+    const attempt = tryGroundedResearchReconstruction({
+      question: VEGA_QUESTION,
+      sources: vegaSources(),
+      language: "ja",
+      nowMs: NOW,
+    });
+    expect(attempt.via).toBe("packet-sentences");
+    expect(attempt.text).toContain("89,800円");
   });
 });
