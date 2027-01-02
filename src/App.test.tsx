@@ -274,7 +274,7 @@ describe('ArtifactWorkspace action bar and sandbox runtime boundary', () => {
     const add = screen.getByTestId('origin-add-menu-toggle');
     const send = screen.getByTestId('start-request-button');
 
-    expect(input.getAttribute('placeholder')).toBe('やりたいことを、そのまま入力してください');
+    expect(input.getAttribute('placeholder')).toBe('何を手伝いましょうか？');
     expect(input.className).toContain('min-w-0');
     expect(input.className).toContain('px-2');
     expect(composer.className).toContain('gap-1');

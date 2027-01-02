@@ -349,8 +349,8 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     attachmentLoading: 'ファイルを読み込んでいます…',
     attachmentKindImage: '画像',
     attachmentKindText: 'テキスト',
-    chatPlaceholder: 'やりたいことを、そのまま入力してください',
-    homePlaceholder: 'やりたいことを、そのまま入力してください',
+    chatPlaceholder: '何を手伝いましょうか？',
+    homePlaceholder: '何を手伝いましょうか？',
     workspaceLabel: '成果物のプレビュー',
     displayMode: '表示モード',
     previewTitle: 'プレビュー',
@@ -366,7 +366,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'エラーが発生しました。再度お試しください。',
     keyboardGuidance: 'Enterで送信、Shift+Enterで改行。',
     homeHeading: '今日は何をしますか？',
-    homeDescription: 'ふだんの言葉で頼むだけ。あとは ORIGIN が進め方を選びます。',
+    homeDescription: '頼むだけで、実行・作成・自動化まで進めます。',
     startWith: '始め方を選ぶ',
     freeOnlyNotice: '無料で使えるAIのみを利用します。詳しくは設定をご確認ください。',
     starterCards: [
@@ -625,7 +625,7 @@ export const TRANSLATIONS: Record<OriginLanguage, Translation> = {
     error: 'Something went wrong. Please try again.',
     keyboardGuidance: 'Press Enter to send, Shift+Enter for a new line. ',
     homeHeading: 'What are we working on today?',
-    homeDescription: 'Just ask in your own words. ORIGIN will choose how to proceed.',
+    homeDescription: 'Just ask — execution, creation and automation, handled.',
     startWith: 'Start with an executive workflow',
     freeOnlyNotice: 'Uses only AI options available at no cost. See Settings for details.',
     starterCards: [

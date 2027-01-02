@@ -83,13 +83,27 @@ export default function VoiceConversationBar({ language, controller = voiceConve
   // start, so the phrases were nowhere on the top screen). Only
   // the controls stay fail-closed; the guide itself starts
   // nothing. Japanese and English phrases are shown together.
-  const guide = guideVisible ? (
-    <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
-      <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
+  // Round 9 (2027-01-02): one-line summary + fold. The former
+  // single sentence nested 「」 inside （） twice and ran 3-4 lines
+  // on phones; the summary keeps the main start/end phrases on
+  // one line and the fold keeps the full old-name and English
+  // phrases reachable (owner old-name併用 decision unchanged).
+  const guideContent = (
+    <details data-testid="voice-conversation-guide" className="origin-phrase-break text-[var(--text-info)]">
+      <summary data-testid="voice-conversation-guide-summary" className="flex min-h-11 cursor-pointer flex-wrap items-center">
+        <span>{ja ? '音声で始める：「ハイ、ピクセル」' : 'Voice: say "Hi, Pixel" to start'}</span>
+        <span>{ja ? '／終わる：「バイバイ、ピクセル」' : ' / "Bye-bye, Pixel" to end'}</span>
+      </summary>
+      <p data-testid="voice-conversation-guide-detail" className="m-0 pb-1">
         {ja
-          ? '呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
-          : 'With wake standby ON, start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
+          ? '待受ONで開始、会話中に終了。旧名でも開始できます：「ハイ、のりん」「ハイ、まろすけ」「ハイ、オリン」。英語：Hi, Pixel／Bye-bye, Pixel'
+          : 'Wake waiting on to start, during the conversation to end. Also works: "Hi, Norin", "Hi, Marosuke", "Hi, Orin". Japanese: ハイ、ピクセル／バイバイ、ピクセル'}
       </p>
+    </details>
+  );
+  const guide = guideVisible ? (
+    <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-1 text-[13px] leading-[1.6] text-[var(--text-info)]">
+      {guideContent}
     </div>
   ) : null;
 
@@ -136,12 +150,8 @@ export default function VoiceConversationBar({ language, controller = voiceConve
     // failure). Recognition accepts both phrase pairs
     // (voiceSpeechRecognition WAKE_PHRASES / END_PHRASES).
     return (
-      <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-3 text-[13px] leading-[1.6] text-[var(--text-info)]">
-        <p data-testid="voice-conversation-guide" className="origin-phrase-break m-0 text-[var(--text-info)]">
-          {ja
-            ? '呼びかけ待受ONで開始：「ハイ、ピクセル」（Hi, Pixel）／終了：「バイバイ、ピクセル」（Bye-bye, Pixel）。旧名（のりん・まろすけ・オリン）でも使えます'
-            : 'With wake standby ON, start: "Hi, Pixel"（ハイ、ピクセル）/ End: "Bye-bye, Pixel"（バイバイ、ピクセル）. Former names also work'}
-        </p>
+      <div data-testid="voice-conversation-bar" className="mb-1.5 rounded-lg bg-[var(--bg-info-box)] px-3 py-1 text-[13px] leading-[1.6] text-[var(--text-info)]">
+        {guideVisible ? guideContent : null}
         {noticeRow}
       </div>
     );
