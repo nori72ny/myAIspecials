@@ -15,8 +15,10 @@
 // 限界 (正直に明記):
 // - 正規表現リテラルは空白化しない。/fetch(/ のような正規表現が
 //   あれば誤検出する (現行到達可能集合では未発生を実測で確認する)。
-// - 動的 import の変数指定、env 由来宛先、SDK/依存パッケージ内部の
-//   送信は検出できない。件数は下限であり全経路の証明ではない。
+// - env 由来宛先、SDK/依存パッケージ内部の送信は検出できない。
+//   変数指定 import()/require()・eval/Function・worker_threads/vm は
+//   dynamicCode として数えるが、その先の送信先は証明できない。
+//   件数は下限であり全経路の証明ではない。
 // - 変数に代入された fetch の別名追跡 (const f = fetchImpl; f()) は
 //   しない。禁止するのは「既定で global fetch に落ちる形」と
 //   「直接 global fetch を呼ぶ形」である。
@@ -42,6 +44,24 @@ import { join, dirname, resolve, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const args = process.argv.slice(2);
+// 未知引数・値欠落はFAIL。--enforc のような typo で enforce が
+// 無言で外れ、偽の緑になるのを防ぐ (2027-01-02 holdout)。
+{
+  const valueFlags = new Set(['--root', '--overlay', '--allowlist', '--baseline']);
+  const boolFlags = new Set(['--json', '--enforce', '--no-defaults']);
+  for (let i = 0; i < args.length; i += 1) {
+    if (valueFlags.has(args[i])) {
+      if (i + 1 >= args.length || args[i + 1].startsWith('--')) {
+        console.error(`check-egress: missing value for ${args[i]}`);
+        process.exit(2);
+      }
+      i += 1;
+    } else if (!boolFlags.has(args[i])) {
+      console.error(`check-egress: unknown argument: ${args[i]}`);
+      process.exit(2);
+    }
+  }
+}
 function arg(name, fallback = undefined) {
   const i = args.indexOf(name);
   return i >= 0 ? args[i + 1] : fallback;
@@ -92,16 +112,27 @@ function readRelUncached(rel) {
   }
 }
 
-function resolveSpecifier(fromRel, spec) {
-  if (!spec.startsWith('.')) return null;
-  const base = join(dirname(fromRel), spec);
+function resolveSpecifier(fromRel, rawSpec) {
+  // tsconfig paths (@/* -> ./*, @origin/domain/* -> packages/domain/src/*)
+  // 経由の import も到達可能集合に入れる。エイリアス先の送信口を
+  // 「到達不能」として見逃さない (2027-01-02 holdout)。
+  const spec = rawSpec.split('?')[0];
+  let base;
+  if (spec.startsWith('@/')) base = spec.slice(2);
+  else if (spec === '@origin/domain') base = 'packages/domain/src/index';
+  else if (spec.startsWith('@origin/domain/')) base = `packages/domain/src/${spec.slice('@origin/domain/'.length)}`;
+  else if (spec.startsWith('.')) base = join(dirname(fromRel), spec);
+  else return null;
   const candidates = [
     base,
     base.replace(/\.js$/, '.ts'),
     base.replace(/\.js$/, '.tsx'),
     base.replace(/\.mjs$/, '.mts'),
+    base.replace(/\.cjs$/, '.cts'),
     `${base}.ts`, `${base}.tsx`, `${base}.js`, `${base}.mjs`,
+    `${base}.jsx`, `${base}.mts`, `${base}.cts`, `${base}.cjs`,
     join(base, 'index.ts'), join(base, 'index.tsx'), join(base, 'index.js'),
+    join(base, 'index.jsx'), join(base, 'index.mjs'),
   ];
   for (const c of candidates) {
     const rel = relative(ROOT, resolve(ROOT, c)).split('\\').join('/');
@@ -190,20 +221,33 @@ function reachable() {
 const PATTERNS = [
   // 既定バインディング: = fetch / ?? fetch / || fetch / globalThis.fetch
   // (呼び出し fetch( は directFetch 側。typeof fetch は型位置なので除外)
-  ['defaultBinding', /(?:\?\?|\|\||(?<![=!<>+\-*/%&|^])=(?!=|>))\s*(?:globalThis\s*\.\s*)?fetch\b(?!\s*\()/g],
-  ['globalThisFetch', /\b(?:globalThis|window|self)\s*\.\s*fetch\b|\bglobalThis\s*\[/g],
-  ['directFetch', /(?<![\w$.])fetch\s*\(/g],
-  ['httpsRequest', /\b(?:https|http|requestModule)\s*\.\s*(?:request|get)\s*\(/g],
+  ['defaultBinding', /(?:\?\?|\|\||(?<![=!<>+\-*/%&|^])=(?!=|>))\s*(?:(?:globalThis|window|self|global)\s*\.\s*)?fetch\b(?!\s*(?:\?\.)?\s*\()/g],
+  // global.fetch / window['fetch'] 等のブラケット形 / 分割代入 /
+  // Reflect.get(globalThis, ...) も同じkindで数える (文字列は空白化済み
+  // のためブラケット内は見えないが、global系オブジェクトへの
+  // ブラケットアクセス自体を送信口候補として数える)。
+  ['globalThisFetch', /\b(?:globalThis|window|self|global)\s*\.\s*fetch\b|\b(?:globalThis|window|self|global)\s*\[|\{[^}]*\bfetch\b[^}]*\}\s*=\s*(?:globalThis|window|self|global)\b|\bReflect\s*\.\s*get\s*\(\s*(?:globalThis|window|self|global)\b/g],
+  ['directFetch', /(?<![\w$.])fetch\s*(?:\?\.)?\s*(?:\(|\.\s*(?:call|apply|bind)\s*\()/g],
+  ['httpsRequest', /\b(?:https|http|requestModule)\s*(?:\.\s*(?:request|get)\s*\(|\[)/g],
   ['netAgent', /new\s+(?:https|http)\s*\.\s*Agent\s*\(/g],
   ['webSocket', /new\s+WebSocket\s*\(/g],
+  // ブラウザ送信口 (到達可能集合にクライアントコードが混ざった場合の
+  // 門番外送信。XHR/sendBeacon/EventSource/Image/Worker/JSX要素)。
+  ['browserEgress', /\bnew\s+(?:XMLHttpRequest|EventSource|Image|Worker|SharedWorker|RTCPeerConnection)\s*\(|\bnavigator\s*\.\s*sendBeacon\s*\(|\bimportScripts\s*\(|<\s*(?:img|iframe|script|link|form|video|audio|source|embed|object)\b[^>]*\b(?:src|href|action|data)\s*=/g],
+  // 動的コード実行は送信口を静的に証明できないため候補として数える。
+  // 変数指定の import()/require() は RAW_PATTERNS 側で拾う。
+  ['dynamicCode', /(?<![\w$.])eval\s*\(|(?<![\w$.])Function\s*\(/g],
   ['pgPool', /new\s+Pool\s*\(/g],
   // 既定送信口フォールバック (右辺が裸の fetch の場合は defaultBinding と
   // 二重計上しないよう除外。それ以外 = defaultOriginSearchFetch 等)
   ['defaultSenderFallback', /\.(?:fetchImpl|internalFetch|guardedFetchFactory)\s*(?:\?\?|\|\|)(?!\s*(?:globalThis\s*\.\s*)?fetch\b(?!\s*\())/g],
 ];
 const IMPORT_KINDS = [
-  ['nodeNetImport', /^(?:node:)?(?:https|http|net|tls|dgram)$/],
+  // http2 (connect) と dns (名前解決=情報送信経路) も送信口候補。
+  ['nodeNetImport', /^(?:node:)?(?:https|http|http2|net|tls|dgram|dns(?:\/promises)?)$/],
   ['childProcessImport', /^(?:node:)?child_process$/],
+  // worker_threads / vm は任意コード実行経由で送信口を作れる。
+  ['dynamicCodeImport', /^(?:node:)?(?:worker_threads|vm)$/],
   ['pgImport', /^pg$/],
   // 既製HTTPクライアントの直接import (門番を迂回する送信口)。
   // サブパス指定 (undici/types 等) も拾う。
@@ -214,16 +258,41 @@ function lineOf(text, index) {
   return text.slice(0, index).split('\n').length;
 }
 
+// 識別子中の unicode escape (f\u0065tch) は正規の fetch と同一。
+// 空白化後のコードに残る \uXXXX / \u{XXXX} を英数字へ復号してから
+// 走査する (文字列内は空白化済みのため対象は識別子/正規表現のみ)。
+function decodeIdentifierEscapes(code) {
+  return code.replace(/\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})/g, (whole, braced, plain) => {
+    const ch = String.fromCodePoint(parseInt(braced ?? plain, 16));
+    return /[A-Za-z0-9_$]/.test(ch) ? ch : whole;
+  });
+}
+
+// 変数指定の import()/require() は文字列空白化後は静的指定と
+// 区別できないため生テキストで拾い、空白化コードの同位置が
+// コードであること (コメント/文字列内でないこと) を確認する。
+const RAW_PATTERNS = [
+  ['dynamicCode', /\bimport\s*\(\s*(?![\s'"`])/g],
+  ['dynamicCode', /\brequire\s*\(\s*(?![\s'"`])/g],
+];
+
 function scan(files) {
   const findings = [];
   for (const rel of files) {
     const { text } = readRel(rel);
-    const code = stripNonCode(text);
+    const stripped = stripNonCode(text);
+    const code = decodeIdentifierEscapes(stripped);
     for (const [kind, re] of PATTERNS) {
       for (const m of code.matchAll(re)) {
         // typeof fetch 型注釈は defaultBinding ではない
         if (kind === 'defaultBinding' && /typeof\s*$/.test(code.slice(Math.max(0, m.index - 16), m.index))) continue;
         findings.push({ kind, file: rel, line: lineOf(code, m.index) });
+      }
+    }
+    for (const [kind, re] of RAW_PATTERNS) {
+      for (const m of text.matchAll(re)) {
+        if (stripped[m.index] === ' ' || stripped[m.index] === undefined) continue;
+        findings.push({ kind, file: rel, line: lineOf(text, m.index) });
       }
     }
     for (const { spec, typeOnly } of specifiers(text)) {
