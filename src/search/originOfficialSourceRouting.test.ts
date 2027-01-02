@@ -2174,20 +2174,24 @@ describe("executeOriginSearchGrounding — measure 5-3c (deterministic release-p
       env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
     });
     const outcome = groundedOf(await executeOriginSearchGrounding(F06_QUESTION, deps));
-    // The HTML release page was adopted with its official tier and
-    // the extracted body; its title is the publication name.
-    const release = outcome.sources.find((source) => source.url === RELEASE_PAGE_HTML_URL);
+    // The summary PDF release page was adopted with its official
+    // tier and the extracted body; its title is the publication
+    // name. (Headline-pool slice 2027-01-02: the summary document
+    // outranks the index page for the domain's slot, because the
+    // index excerpt states no usable headline sentence in
+    // production while the summary states the figure.)
+    const release = outcome.sources.find((source) => source.url === RELEASE_PAGE_PDF_URL);
     expect(release).toBeDefined();
     expect(release?.authorityTier).toBe("official");
     expect(release?.evidenceLevel).toBe("extracted");
     expect(release?.title).toBe("労働力調査 基本集計");
     expect(release?.excerpt).toContain("完全失業率（季節調整値）は2.4％");
     expect(release?.dateVerified).toBe(true);
-    // The summary PDF is a candidate too, but packet selection's
-    // one-source-per-domain rule leaves the domain's slot to the
-    // HTML page ahead of it — candidacy is deterministic,
+    // The HTML index page is a candidate too, but packet
+    // selection's one-source-per-domain rule leaves the domain's
+    // slot to the summary PDF — candidacy is deterministic,
     // adoption is not.
-    expect(outcome.sources.some((source) => source.url === RELEASE_PAGE_PDF_URL)).toBe(false);
+    expect(outcome.sources.some((source) => source.url === RELEASE_PAGE_HTML_URL)).toBe(false);
     expect(outcome.candidateStats?.domainCounts["stat.go.jp"]).toBe(2);
     // The fetch is recorded per URL, in table order (memo §2.4).
     const releaseIssued = (outcome.queriesIssued ?? []).filter((issued) => issued.kind === "official-release-page");
@@ -2697,13 +2701,16 @@ describe("executeOriginSearchGrounding — Tavily resilience (direct-GET determi
     const fallbackCalls = calls.filter((call) =>
       call.url.includes("api.tavily.com/extract")
       && ((JSON.parse(call.init?.body ?? "{}") as { urls?: string[] }).urls ?? []).includes(RELEASE_PAGE_PDF_URL));
-    expect(fallbackCalls).toHaveLength(1);
+    // The extract stage later re-extracts the adopted summary
+    // PDF on its own; the fallback batch itself is the first
+    // call and carries both unread pages.
+    expect(fallbackCalls.length).toBeGreaterThanOrEqual(1);
     expect((JSON.parse(fallbackCalls[0]?.init?.body ?? "{}") as { urls?: string[] }).urls)
       .toEqual([RELEASE_PAGE_HTML_URL, RELEASE_PAGE_PDF_URL]);
     // The candidates stand exactly as the extract-only path
     // produced them, with the same honest accounting (3 searches
     // + the batched release extract + the extract stage's call).
-    const release = outcome.sources.find((source) => source.url === RELEASE_PAGE_HTML_URL);
+    const release = outcome.sources.find((source) => source.url === RELEASE_PAGE_PDF_URL);
     expect(release?.excerpt).toContain("完全失業率（季節調整値）は2.4％");
     expect(outcome.candidateStats?.domainCounts["stat.go.jp"]).toBe(2);
     expect(deps.counter?.usage("tavily", NOW)).toBe(5);
@@ -2988,7 +2995,7 @@ describe("executeOriginSearchGrounding — DR-P29 release-page selection priorit
       env: { TAVILY_API_KEY: "tvly-test-key", ORIGIN_OFFICIAL_SOURCE_ROUTING_MODE: "true" },
       now: () => S2_NOW,
     })));
-    const release = outcome.sources.find((source) => source.url === "https://www.stat.go.jp/data/roudou/sokuhou/tsuki/index.html");
+    const release = outcome.sources.find((source) => source.url === "https://www.stat.go.jp/data/roudou/sokuhou/tsuki/pdf/gaiyou.pdf");
     expect(release).toBeDefined();
     expect(release?.excerpt).toContain("2.4");
     // The schedule PDF lost the domain's slot to the release page.

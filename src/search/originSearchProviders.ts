@@ -339,12 +339,12 @@ export function windowOriginExtractText(text: string, cap = 2000): string {
     .slice(0, cap);
 }
 
-export function extractOriginPageText(html: string): string {
+export function extractOriginPageText(html: string, cap = 2000): string {
   const withoutBoilerplate = (html ?? "").replace(
     /<(script|style|noscript|header|footer|nav|aside|form)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
     " ",
   );
-  return windowOriginExtractText(stripHtml(withoutBoilerplate));
+  return windowOriginExtractText(stripHtml(withoutBoilerplate), cap);
 }
 
 /**
@@ -1222,16 +1222,38 @@ function searchTopicSuffixTerms(query: string): string[] {
   return suffixes;
 }
 
-function searchCandidateMatchesTopic(title: string, excerpt: string, topicTerms: readonly string[]): boolean {
+function searchCandidateMatchesTopic(
+  title: string,
+  excerpt: string,
+  topicTerms: readonly string[],
+  authorityTier?: OriginSourceAuthorityTier,
+): boolean {
   if (topicTerms.length === 0) return true;
+  const haystack = `${title} ${excerpt}`.normalize("NFKC").toLowerCase();
+  const matchedTerms = topicTerms.filter((term) => haystack.includes(term));
   // Aboutness first: at least one topic term must appear in the title.
   // Excerpt-only matches passed production hits that merely mention the
   // query's words (see the note above), so they no longer suffice.
   const normalizedTitle = title.normalize("NFKC").toLowerCase();
-  if (!topicTerms.some((term) => normalizedTitle.includes(term))) return false;
-  const haystack = `${title} ${excerpt}`.normalize("NFKC").toLowerCase();
-  const matched = topicTerms.filter((term) => haystack.includes(term)).length;
-  return matched >= Math.min(2, topicTerms.length);
+  if (!topicTerms.some((term) => normalizedTitle.includes(term))) {
+    // Headline-pool slice (2027-01-02, build 4568857c): an official
+    // publisher's release summary is often titled generically
+    // (ESRI's 「結果の概要」) and carries the asked figure only in
+    // its body. The title-hit rule screen-dropped exactly that
+    // document in both production GDP runs, while the table-index
+    // page (no value sentence) took the domain slot and the
+    // screen-annihilation rescue never fired because the pool
+    // already held an official source. For the official tier only,
+    // body aboutness proven by two distinct topic terms — or by one
+    // compound indicator term of four or more characters
+    // （完全失業率 / 国民年金 shape) — stands in for the title hit.
+    // General and specialist candidates keep the title rule
+    // unchanged, and an official page sharing only incidental
+    // short terms still drops.
+    if (authorityTier !== "official") return false;
+    return matchedTerms.length >= 2 || matchedTerms.some((term) => term.length >= 4);
+  }
+  return matchedTerms.length >= Math.min(2, topicTerms.length);
 }
 
 /**
@@ -1725,7 +1747,7 @@ export async function searchTavilySources(
       evidenceLevel: "snippet",
       providerScore: typeof result.score === "number" ? result.score : undefined,
     };
-    if (!searchCandidateMatchesTopic(title, excerpt, topicTerms)) {
+    if (!searchCandidateMatchesTopic(title, excerpt, topicTerms, record.authorityTier)) {
       screenedOutCount += 1;
       const screenedDomain = originDomainOf(url);
       if (screenedDomain) {
@@ -1755,7 +1777,7 @@ export interface TavilyExtractOutcome {
 
 export async function extractTavilyPages(
   urls: readonly string[],
-  deps: OriginSearchProviderDeps & { apiKey: string },
+  deps: OriginSearchProviderDeps & { apiKey: string; windowCap?: number },
 ): Promise<TavilyExtractOutcome> {
   const targets = urls.filter(isSafeHttpsUrl).slice(0, 5);
   if (targets.length === 0) return { pages: new Map(), failedUrls: [], creditsUsed: 0 };
@@ -1770,7 +1792,7 @@ export async function extractTavilyPages(
   const pages = new Map<string, string>();
   for (const result of payload.results ?? []) {
     if (typeof result.url === "string" && typeof result.raw_content === "string" && result.raw_content.trim()) {
-      pages.set(result.url, windowOriginExtractText(result.raw_content));
+      pages.set(result.url, windowOriginExtractText(result.raw_content, deps.windowCap ?? 2000));
     }
   }
   const failedUrls = (payload.failed_results ?? [])
