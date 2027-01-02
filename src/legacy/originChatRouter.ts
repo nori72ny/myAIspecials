@@ -3007,7 +3007,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // precedence), the publication gate still applies, and when
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
-      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
+      let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list" | "commercial-abstention"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
       if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0 && !researchResult.comparison) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,
@@ -3067,7 +3067,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             ? "Sources could not be retrieved, but the question supplies every value it needs, so the answer was computed deterministically from those values."
             : "出典は取得できませんでしたが、ご質問に含まれる数値から決定的に計算して回答しました。")
           : researchReconstruction
-            ? researchReconstruction.via === "value-vote"
+            ? researchReconstruction.via === "commercial-abstention"
+              ? (grounded.language === "en"
+                ? "The retrieved sources did not state the commercial figure asked about, so the answer explicitly abstains instead of quoting unrelated source text."
+                : "取得した出典にご質問の商用数値の記述がなかったため、無関係な出典引用を返さず、確認できない旨を明示しました。")
+              : researchReconstruction.via === "value-vote"
               ? (grounded.language === "en"
                 ? `${grounded.reason} AI synthesis was not adopted; the answer was assembled deterministically from the retrieved sources' own statements and a published value confirmed across multiple sources.`
                 : `${grounded.reason} AI統合は採用せず、取得した出典の記述と、複数の出典で一致した公表値から決定的に組み立てて回答しました。`)
