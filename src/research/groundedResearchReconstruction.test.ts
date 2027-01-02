@@ -350,8 +350,16 @@ describe("tryGroundedResearchReconstruction", () => {
       nowMs: NOW,
     });
     expect(attempt.established).toBe(true);
-    expect(attempt.via).toBe("packet-sentences");
-    expect(attempt.voteFired).toBe(false);
+    // Headline-licence slice (2027-01-02): the official lead
+    // ("…1.19倍で、前月と比べて0.01ポイント上昇しました。") carries
+    // no fact marker and classified "unknown", so the licence
+    // never formed and this landed as a quote. The licence now
+    // forms from the official headline statement itself, so the
+    // current official value is stated deterministically and the
+    // quote rides under it.
+    expect(attempt.via).toBe("value-vote");
+    expect(attempt.voteFired).toBe(true);
+    expect(attempt.text).toContain("令和8年9月分の公表値では1.19倍です");
     // The official current value is quoted, cited to the ministry,
     // and annotated with its edition.
     expect(attempt.text).toContain(
