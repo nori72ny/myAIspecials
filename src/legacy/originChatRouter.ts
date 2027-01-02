@@ -72,6 +72,7 @@ import {
 } from "../search/originEntityGate.js";
 import { buildGroundedResearchPartialAnswer, buildGroundedResearchReport } from "../research/groundedResearchV11.js";
 import { tryGroundedResearchReconstruction } from "../research/groundedResearchReconstruction.js";
+import { buildRankOrderAbstention, isRankOrderQuestion, rankAnswerHasRankForm } from "../research/groundedResearchRankList.js";
 import { tryDeterministicCalculationFallback } from "../research/groundedDeterministicCalculation.js";
 import {
   buildGroundedResearchAbstainAnswer,
@@ -658,6 +659,21 @@ export async function attemptOriginGateHoldResearchRetry(input: {
   const voteText = reconstruction?.established && reconstruction.via === "value-vote"
     ? reconstruction.text ?? null
     : null;
+  // Rank-order questions (2027-01-02 re-inspection, 4.8/10
+  // major defect): the deterministic rank list / rank-form
+  // abstention is a candidate here too — the retry previously
+  // adopted only the value vote, so a rank question whose
+  // direct answer was gate-held could land on the extractive
+  // excerpt floor, which is not a ranking. The rank candidate
+  // goes through the same gate below; when the gate holds it,
+  // the fixed rank-form abstention (no factual claim) is the
+  // last candidate before the floor.
+  const rankText = reconstruction?.established && reconstruction.via === "rank-list"
+    ? reconstruction.text ?? null
+    : null;
+  const rankAbstentionText = rankText !== null && reconstruction?.sentenceCount === 0
+    ? null
+    : buildRankOrderAbstention(input.query, input.language);
   // DR-P65 (register §85), second candidate: the deterministic
   // fact-slot layer (P3-1), computed here in enforce form over
   // the same kept sources. Pair facts (the Diet seats of RM-7)
@@ -727,7 +743,7 @@ export async function attemptOriginGateHoldResearchRetry(input: {
   // gated and judged exactly as before, so the record's firing
   // kinds always describe the last text judged.
   let gate: ReturnType<typeof applyOriginPublicationGate> | null = null;
-  for (const candidateText of [voteText, directText]) {
+  for (const candidateText of [rankText, voteText, directText, rankAbstentionText]) {
     if (candidateText === null) continue;
     const candidateGate = gateFor(candidateText);
     if (!candidateGate.held) {
@@ -1407,7 +1423,10 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       const entityDetection = detectOriginEntityAttributeQuestion(lastUserMessage);
       if (entityDetection) {
         const resolveExistence = options.entityGate?.resolveExistence
-          ?? ((detection: OriginEntityDetection) => resolveOriginEntityExistence(detection));
+          // Single-egress B3: entity lookup rides the same injected
+          // gateFetch('search') as search grounding; un-injected it
+          // resolves unconfirmable (fail closed), never global fetch.
+          ?? ((detection: OriginEntityDetection) => resolveOriginEntityExistence(detection, { fetchImpl: searchGroundingDeps.fetchImpl }));
         let entityResolution: OriginEntityResolution;
         try {
           entityResolution = await resolveExistence(entityDetection);
@@ -2513,7 +2532,26 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
                 ...summarizeOriginProviderAttempts(retryOutcome.retryResult.attempts),
               ];
             }
-            if (adoption.adopted === true) {
+            // Rank-form guarantee (2027-01-02 re-inspection,
+            // 4.8/10 major defect): a synthesis draft for a
+            // rank-order question that states no rank at all
+            // (an excerpt list / prose without 「N位」) is not
+            // adopted as the final answer, however clean its
+            // citations are — the deterministic rank landing
+            // below answers in rank form or abstains in rank
+            // form instead.
+            const rankFormMissing = adoption.adopted === true
+              && grounded.language === "ja"
+              && isRankOrderQuestion(lastUserMessage)
+              && !rankAnswerHasRankForm(adoption.text);
+            if (rankFormMissing) {
+              console.warn("[origin-chat] research synthesis discarded: rank-order question without rank form", {
+                requestId,
+                researchTier: "T3",
+                researchOutcome: "PARTIAL",
+              });
+            }
+            if (adoption.adopted === true && !rankFormMissing) {
               // Fact-ledger L3 (shadow): the deterministic claim →
               // fact correspondence check, independent of the
               // citation-structure gate that adopted the text
@@ -2824,11 +2862,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             synthesisStatus = "citation-validation-failed";
             // The discard keeps the FIRST validation failure code (§3.7);
             // a salvage abort is recorded separately, counts and code only.
-            synthesisFailureCode = adoption.failureCode;
+            synthesisFailureCode = adoption.adopted === false ? adoption.failureCode : "RANK_FORM_MISSING";
             // Round-3 measure D: the same salvage / retry attribution
             // the log lines below carry, hoisted so the final
             // response's routing block can carry it to the client.
-            if (adoption.salvageAttempted) {
+            if (adoption.adopted === false && adoption.salvageAttempted) {
               synthesisSalvageAttempted = true;
               synthesisSalvageRemovedUnits = adoption.salvageRemovedUnits;
               synthesisSalvageAbortCode = adoption.salvageAbortCode;
@@ -2840,7 +2878,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             } else if (retryOutcome.retrySkipped) {
               synthesisRetrySkipped = retryOutcome.retrySkipped;
             }
-            if (adoption.salvageAttempted) {
+            if (adoption.adopted === false && adoption.salvageAttempted) {
               console.warn("[origin-chat] research synthesis salvage aborted", {
                 requestId,
                 salvageAttempted: true,
@@ -2860,7 +2898,7 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
             const unitDiagnostics = diagnoseGroundedResearchSynthesisUnits(initialSynthesisResult.text);
             console.warn("[origin-chat] research synthesis discarded", {
               requestId,
-              code: adoption.failureCode,
+              code: synthesisFailureCode,
               // Landing after this discard is the tier-T3 extractive
               // partial answer (N-1 §1.1).
               researchTier: "T3",
@@ -3008,7 +3046,22 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // the reconstruction does not establish — or the gate holds
       // it — the partial answer below stands unchanged.
       let researchReconstruction: { content: string; via: "value-vote" | "ledger-partial" | "packet-sentences" | "rank-list" | "commercial-abstention"; factLedger?: import("../research/originFactLedger.js").OriginFactLedgerObservation } | null = null;
-      if (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && grounded.sourceCount > 0 && !researchResult.comparison) {
+      // Rank-form guarantee (2027-01-02 re-inspection, 4.8/10
+      // major defect, regressing from 7.7): Q1's final answer
+      // was the sources-only excerpt list (out-of-scope lakes
+      // mixed in), not a ranking. The rank landing used to be
+      // conditional — a fired scalar template / conditional /
+      // comparison route, or a publication-gate hold on the
+      // rank text, each silently returned the excerpt list as
+      // the final answer. For a rank-order question the
+      // deterministic rank landing now runs unconditionally
+      // (whenever sources exist), outranks those landings in
+      // the body precedence below, and a gate hold on the rank
+      // text falls to the fixed rank-form abstention — never
+      // to the excerpt list.
+      const rankOrderQuestion = grounded.language === "ja" && isRankOrderQuestion(lastUserMessage);
+      if (grounded.sourceCount > 0 && (rankOrderQuestion
+        || (!recoveryTemplate && !recoveryConditional && !recoveryProcedureConditional && !researchResult.comparison))) {
         const reconstructionAttempt = tryGroundedResearchReconstruction({
           question: lastUserMessage,
           sources: grounded.sources,
@@ -3041,6 +3094,16 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
               requestId,
               publicationGateFiringKinds: reconstructionGate.firingKinds,
             });
+            // Rank-form guarantee: a held rank text falls to
+            // the fixed rank-form abstention (no factual
+            // claim, nothing for the gate to hold), never to
+            // the excerpt list.
+            const rankAbstention = rankOrderQuestion
+              ? buildRankOrderAbstention(lastUserMessage, grounded.language)
+              : null;
+            if (rankAbstention) {
+              researchReconstruction = { content: rankAbstention, via: "rank-list" };
+            }
           } else {
             researchReconstruction = {
               content: reconstructionAttempt.text,
@@ -3050,7 +3113,17 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
           }
         }
       }
-      const digestReason = recoveryTemplate
+      if (rankOrderQuestion && grounded.sourceCount > 0 && !researchReconstruction) {
+        // Last-resort rank-form guarantee: whatever kept the
+        // reconstruction from establishing, a rank-order
+        // question with sources still never lands on the
+        // excerpt list.
+        const rankAbstention = buildRankOrderAbstention(lastUserMessage, grounded.language);
+        if (rankAbstention) {
+          researchReconstruction = { content: rankAbstention, via: "rank-list" };
+        }
+      }
+      const digestReason = recoveryTemplate && researchReconstruction?.via !== "rank-list"
         ? (grounded.language === "en"
           ? "Answered directly with the latest published value confirmed across multiple independent sources, with the sources shown."
           : "複数の独立した出典で一致した直近の公表値を、出典を明示して直接回答しました。")
@@ -3143,6 +3216,11 @@ export function createOriginChatRouter(options: OriginChatRouterOptions = {}) {
       // and the guard replaces anything else with the tier-T4 hold text
       // and re-lands the outcome on ABSTAIN.
       const recoveryBody =
+        // Rank-form guarantee: the rank landing outranks the
+        // scalar template / conditional / calculation landings
+        // for a rank-order question (none of them answers in
+        // rank form).
+        (researchReconstruction?.via === "rank-list" ? researchReconstruction.content : null) ??
         recoveryTemplate?.content ??
         recoveryConditional?.content ??
         recoveryCalculation?.content ??
