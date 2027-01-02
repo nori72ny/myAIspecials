@@ -826,6 +826,10 @@ function parseShadowAxisRecord(
 type ParseSemanticOptionsV15 = {
   fatalGateEnabled: boolean;
   calibrationEnabled: boolean;
+  /** The request explicitly asked for no text (planner's
+   *  explicitlyRequestsNoText patterns, mirrored here to avoid a
+   *  planner import cycle). */
+  noTextRequested: boolean;
   textVerification: RasterTextVerificationResultV15 | null;
   visualChecks: RasterDeterministicVisualChecksV15 | null;
 };
@@ -967,6 +971,16 @@ function parseSemanticPayloadChecked(answer: string, options: ParseSemanticOptio
         + Math.ceil(codes.filter(code => rasterDefectDefV15(axis, code)!.minor).length / 2)
       : codes.length;
     let score = deriveAxisScore(effectiveCount);
+    // Explicit no-text request (2027-01-02): one pseudo-text
+    // location already violates the instruction, so it caps the
+    // axis below the floor exactly like a fatal defect and the
+    // candidate goes to revision retry instead of passing with
+    // small pseudo-text. External inspection kept finding single
+    // small locations (text axis 8.5/10) on passed images.
+    if (axis === 'textHandling' && options.noTextRequested && codes.includes('TEXT_MARKS_UNWANTED')) {
+      score = Math.min(score, RASTER_FATAL_AXIS_CAP_V15);
+      adjustments.push('textHandling-no-text-request-cap');
+    }
     for (const code of codes) {
       const codeDef = rasterDefectDefV15(axis, code)!;
       issues.push(`${axis}: ${codeDef.feedback}`);
@@ -1130,6 +1144,9 @@ export async function critiqueCloudflareRasterSemanticV15(
   const parseOptions: ParseSemanticOptionsV15 = {
     fatalGateEnabled: rasterFatalGateEnabledV15(env),
     calibrationEnabled: rasterCriticCalibrationEnabledV15(env),
+    noTextRequested: /(?:文字|テキスト|コピー|ロゴ)\s*(?:は|を)?\s*(?:なし|無し|不要|入れない|表示しない|載せない)/i.test(input.originalRequest)
+      || /(?:文字|テキスト|コピー|ロゴ)[^。\n]{0,12}(?:不要|なし|無し)/i.test(input.originalRequest)
+      || /\b(?:no\s+text|without\s+text|text[-\s]?free|no\s+words|no\s+lettering|no\s+logo)\b/i.test(input.originalRequest),
     textVerification: input.textVerification ?? null,
     visualChecks: input.visualChecks ?? null,
   };
