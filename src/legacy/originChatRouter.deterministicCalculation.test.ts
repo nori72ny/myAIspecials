@@ -155,3 +155,32 @@ describe("streaming router delegation", () => {
     expect(streamExecute).not.toHaveBeenCalled();
   });
 });
+
+describe("periodic-fee calculation branch — 2027-01-02 false abstention", () => {
+  it("answers 月額500円のプランは年間いくらですか deterministically: no research, no model", async () => {
+    executeMock.mockClear();
+    researchMock.mockClear();
+    const response = await ask("月額500円のプランは年間いくらですか。");
+    expect(response.status).toBe(200);
+    expect(response.body.content).toBe("月額500円の年間料金（500円×12か月）は、6,000円です。");
+    expect(response.body.routing.answerMode).toBe("deterministic-calculation");
+    expect(executeMock).not.toHaveBeenCalled();
+    expect(researchMock).not.toHaveBeenCalled();
+  });
+
+  it("answers 年会費→月換算 and 還元率×利用額 through the same branch", async () => {
+    const monthly = await ask("年会費12,000円は月換算でいくらですか");
+    expect(monthly.body.content).toContain("1,000円");
+    expect(monthly.body.routing.answerMode).toBe("deterministic-calculation");
+    const reward = await ask("還元率1%で10万円使うと何ポイントですか");
+    expect(reward.body.content).toContain("1,000ポイント");
+    expect(reward.body.routing.answerMode).toBe("deterministic-calculation");
+  });
+
+  it("a fee asked FOR still grounds (research runs, no deterministic answer)", async () => {
+    researchMock.mockClear();
+    const response = await ask("プレミアム旅行カードの年会費はいくらですか。");
+    expect(response.body.routing.answerMode).not.toBe("deterministic-calculation");
+    expect(researchMock).toHaveBeenCalled();
+  });
+});
