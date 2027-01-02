@@ -33,6 +33,20 @@ describe('ORIGIN home order unification (round 9)', () => {
     expect(block).toContain('margin-bottom: max(24px, env(safe-area-inset-bottom, 0px));');
   });
 
+  it('subtracts the shrunken presence row on short screens so the group reaches the bottom', () => {
+    // E2E mobile-composer-layout (2027-01-02): the layout height
+    // subtracts the tall 108px presence row, but short tiers shrink
+    // it to 68px (<=640px tall) / 44px (<=560px tall); without these
+    // the chips floated 40-64px short of the bottom (48px gap at
+    // 320x568 instead of the intended 8px).
+    const start = functionalCss.indexOf('round 9 (2027-01-02) P0');
+    const block = functionalCss.slice(start);
+    expect(block).toContain('@media (max-width: 639px) and (max-height: 640px)');
+    expect(block).toContain('height: calc(100% - 68px) !important;');
+    expect(block).toContain('@media (max-width: 639px) and (max-height: 560px)');
+    expect(block).toContain('height: calc(100% - 44px) !important;');
+  });
+
   it('keeps functional CSS within the design-token-lock !important budget', () => {
     // Unlayered author CSS beats Tailwind's layered utilities, so
     // !important is only needed against origin-top-ui.css rules
